@@ -111,7 +111,9 @@ kubectl --context minikube -n monitoring port-forward svc/kube-prometheus-stack-
 For the full Azure DevOps setup (project, repo, service connections, self-hosted agent,
 environment, approvals), follow [docs/01-azure-devops-setup.md](docs/01-azure-devops-setup.md).
 
-## Verified results (local Minikube, Kubernetes v1.37, arm64)
+## Verified results
+
+### Local checks (Minikube, Kubernetes v1.37, arm64)
 
 | Check | Result |
 |---|---|
@@ -120,4 +122,28 @@ environment, approvals), follow [docs/01-azure-devops-setup.md](docs/01-azure-de
 | Deploy under `restricted` Pod Security Standard | ✅ 2/2 pods Ready, smoke test serves expected version |
 | Rolling update under continuous traffic (`zero-downtime-test.sh`) | **1,282 requests, 0 failures** |
 | HPA under load (`hpa-load-test.sh`) | CPU 80% of request → scaled **2 → 3** replicas |
-| Failed rollout | `deploy.sh` times out → `kubectl rollout undo` → pipeline fails |
+| Failed rollout (designed behaviour) | `deploy.sh` times out → `kubectl rollout undo` → pipeline fails |
+
+### Azure DevOps pipeline (run 1.0.7, triggered by a push)
+
+| Check | Result |
+|---|---|
+| Trigger | Push of commit `3469e6e` to `main` started the run automatically (Batched CI) |
+| Build & Test | 20/20 tests passed · line coverage **97.5%**, branch 80%, method 100% |
+| Image | `anastheodo/sampleapp:1.0.7`, `sha-3469e6e`, `latest`: **linux/amd64 + linux/arm64** |
+| Deploy | Approval check on the `minikube` environment → rollout by `tag@digest` → smoke test asserted version `1.0.7` |
+| **Zero downtime, for real** | An in-cluster client sent a request every ~50 ms for 15 min while the pipeline rolled 1.0.6 → 1.0.7: **15,383 requests, 0 failures** |
+| Traceability | `kubectl rollout history` → `Azure Pipelines run 1.0.7 (3469e6e…)`; `/api/info` → `{"version":"1.0.7","commit":"3469e6e"}` |
+
+## Evidence (screenshots)
+
+| | |
+|---|---|
+| **Push → automatic CI run** ![CI trigger](docs/images/01-ci-trigger.png) | **Run 1.0.7: all three stages green** ![Pipeline run](docs/images/02-pipeline-run.png) |
+| **Gated release: approval on the `minikube` environment** ![Approval](docs/images/03-approval.png) | **20/20 tests published** ![Tests](docs/images/04-tests.png) |
+| **Environment deployment history** ![Environment](docs/images/06-environment.png) | **Docker Hub tags (SemVer, sha, latest)** ![Docker Hub tags](docs/images/07a-dockerhub-tags.png) |
+| **Multi-platform image: amd64 + arm64** ![Multi-arch](docs/images/07c-dockerhub-multiarch.png) | **Chiseled image layers** ![Layers](docs/images/07b-dockerhub-layers.png) |
+| **Self-hosted agent online** ![Agent](docs/images/08-agent.png) | **Kubeconfig as a Secure File** ![Secure file](docs/images/09-secure-file.png) |
+| **Docker Hub service connection** ![Service connection](docs/images/10-service-connection.png) | **Azure Repos: incremental commit history** ![Azure Repos](docs/images/11-azure-repo.png) |
+
+Coverage summary from the run: [`docs/images/05-coverage-summary.txt`](docs/images/05-coverage-summary.txt).
