@@ -125,9 +125,29 @@ stages:
         testResultsFiles: $(Agent.TempDirectory)/TestResults/**/*.trx
         testRunTitle: SampleApp tests $(Build.BuildNumber)
 
+    # PublishCodeCoverageResults@2 runs an x64-only binary on macOS, which fails on Apple
+    # Silicon agents without Rosetta ("Bad CPU type in executable"). There, generate the
+    # report with ReportGenerator (native arm64) and publish it as an artifact instead.
+    - bash: |
+        set -euo pipefail
+        TOOLS="$(Agent.TempDirectory)/tools"
+        # The tool targets an older .NET: let it run on the installed .NET 10 runtime.
+        export DOTNET_ROLL_FORWARD=Major
+        export DOTNET_ROOT="${DOTNET_ROOT:-$(dotnet --list-sdks | head -1 | sed -E 's/.*\[(.*)\/sdk\]/\1/')}"
+        dotnet tool install dotnet-reportgenerator-globaltool --version 5.4.1 --tool-path "$TOOLS" >/dev/null
+        "$TOOLS/reportgenerator" \
+          -reports:"$(Agent.TempDirectory)/TestResults/**/coverage.cobertura.xml" \
+          -targetdir:"$(Build.ArtifactStagingDirectory)/coverage" \
+          -reporttypes:"HtmlInline;TextSummary;MarkdownSummaryGithub"
+        cat "$(Build.ArtifactStagingDirectory)/coverage/Summary.txt"
+        echo "##vso[task.uploadsummary]$(Build.ArtifactStagingDirectory)/coverage/SummaryGithub.md"
+        echo "##vso[artifact.upload containerfolder=coverage;artifactname=coverage-report]$(Build.ArtifactStagingDirectory)/coverage"
+      displayName: Code coverage report (Apple Silicon agent)
+      condition: and(succeededOrFailed(), eq(variables['Agent.OS'], 'Darwin'), eq(variables['Agent.OSArchitecture'], 'ARM64'))
+
     - task: PublishCodeCoverageResults@2
       displayName: Publish code coverage
-      condition: succeededOrFailed()
+      condition: and(succeededOrFailed(), not(and(eq(variables['Agent.OS'], 'Darwin'), eq(variables['Agent.OSArchitecture'], 'ARM64'))))
       inputs:
         summaryFileLocation: $(Agent.TempDirectory)/TestResults/**/coverage.cobertura.xml
 

@@ -55,6 +55,13 @@
     (the config secret had the job, but the reloader never fired). → Restarting the Prometheus
     pod fixed it. Worth knowing before a live demo.
 
+13. **Code coverage task failed on the Mac agent** ("Bad CPU type in executable").
+    `PublishCodeCoverageResults@2` ships only an x64 binary for macOS, and this Apple Silicon
+    Mac has no Rosetta. → On ARM64 macOS agents the pipeline generates the report with
+    ReportGenerator (native, with `DOTNET_ROLL_FORWARD=Major`), prints the summary in the run
+    summary and publishes the HTML as a `coverage-report` artifact; Linux agents still use the
+    built-in task. Result: 95.4% line / 80% branch coverage.
+
 ## What I'd add for production
 
 - GitOps (Argo CD / Flux) for cluster state, with the pipeline only building and bumping the image tag.
