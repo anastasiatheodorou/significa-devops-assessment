@@ -145,5 +145,6 @@ environment, approvals), follow [docs/01-azure-devops-setup.md](docs/01-azure-de
 | **Multi-platform image: amd64 + arm64** ![Multi-arch](docs/images/07c-dockerhub-multiarch.png) | **Chiseled image layers** ![Layers](docs/images/07b-dockerhub-layers.png) |
 | **Self-hosted agent online** ![Agent](docs/images/08-agent.png) | **Kubeconfig as a Secure File** ![Secure file](docs/images/09-secure-file.png) |
 | **Docker Hub service connection** ![Service connection](docs/images/10-service-connection.png) | **Azure Repos: incremental commit history** ![Azure Repos](docs/images/11-azure-repo.png) |
+| **Live app reports the pipeline's version and commit** ![api/info](docs/images/12-api-info.png) | **Branch policy on `main`: PR + reviewer + build validation** ![Branch policy](docs/images/13-branch-policy.png) |
 
 Coverage summary from the run: [`docs/images/05-coverage-summary.txt`](docs/images/05-coverage-summary.txt).

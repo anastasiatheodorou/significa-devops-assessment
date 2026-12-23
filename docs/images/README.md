@@ -18,3 +18,5 @@ Evidence from Azure DevOps pipeline run 1.0.7 and Docker Hub, embedded in the ma
 | 09-secure-file.png | `minikube.kubeconfig` stored as a Secure File |
 | 10-service-connection.png | `dockerhub` service connection |
 | 11-azure-repo.png | Azure Repos `sampleapp` with commit history |
+| 12-api-info.png | `/api/info` from the cluster: version 1.0.7, commit 3469e6e |
+| 13-branch-policy.png | Branch policy on `main`: minimum 1 reviewer, votes reset on new pushes |
