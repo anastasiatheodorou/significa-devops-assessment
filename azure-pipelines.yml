@@ -1,0 +1,287 @@
+# =====================================================================================
+#  SampleApp CI/CD: Build -> Test -> Containerise (multi-arch) -> Deploy to Kubernetes
+# =====================================================================================
+#
+#  Stages
+#    1. Build      restore, build, unit + integration tests, coverage, dotnet publish,
+#                  manifest validation; publishes `app` and `manifests` artifacts.
+#    2. Docker     builds the image FROM the `app` artifact (tested binaries ship),
+#                  multi-arch (amd64 + arm64), tags, pushes, scans with Trivy.
+#    3. Deploy     (main only) deployment job against the `minikube` Environment:
+#                  apply manifests, wait for rollout, auto-rollback, smoke test.
+#
+#  One-time setup (see docs/01-azure-devops-setup.md)
+#    - Service connection `dockerhub`  (Docker Registry -> Docker Hub)
+#    - Service connection `minikube`   (Kubernetes -> KubeConfig)
+#    - Pipeline variable  `dockerHubNamespace` = your Docker Hub username/org
+#    - Agent pool `Default` with a self-hosted agent on the machine running Minikube
+#    - Environment `minikube` (add an approval check on it for gated releases)
+# =====================================================================================
+
+name: $(Date:yyyyMMdd)$(Rev:.r)   # replaced with the SemVer computed in the Build stage
+
+# ---- Triggers ------------------------------------------------------------------------
+# CI on every push to main / feature / release branches. `batch` coalesces bursts of
+# pushes into one run. Docs-only changes don't trigger a build.
+trigger:
+  batch: true
+  branches:
+    include: [main, feature/*, release/*, hotfix/*]
+  paths:
+    exclude: [docs/*, presentation/*, '*.md']
+
+# PR validation. (For Azure Repos this keyword is ignored: PR builds are configured with a
+# Build Validation branch policy on `main`, see docs. It applies if the repo is on GitHub.)
+pr:
+  branches:
+    include: [main]
+
+parameters:
+  # New Azure DevOps orgs have no Microsoft-hosted parallelism until a free grant is
+  # approved. Flip this to run everything on the self-hosted agent instead.
+  - name: useSelfHostedForCI
+    displayName: Run Build/Docker stages on the self-hosted agent
+    type: boolean
+    default: false
+  - name: selfHostedPool
+    displayName: Self-hosted agent pool
+    type: string
+    default: Default
+  - name: imagePlatforms
+    displayName: Image platforms
+    type: string
+    default: linux/amd64,linux/arm64
+
+variables:
+  # SemVer: MAJOR.MINOR are bumped by hand; PATCH auto-increments per MAJOR.MINOR.
+  major: 1
+  minor: 0
+  patch: $[counter(format('{0}.{1}', variables['major'], variables['minor']), 0)]
+
+  buildConfiguration: Release
+  dotnetSdkVersion: 10.0.x
+  imageName: sampleapp
+  imageRepository: docker.io/$(dockerHubNamespace)/$(imageName)
+  dockerRegistryServiceConnection: dockerhub
+  kubernetesServiceConnection: minikube
+  isMain: $[eq(variables['Build.SourceBranch'], 'refs/heads/main')]
+  isPR: $[eq(variables['Build.Reason'], 'PullRequest')]
+
+stages:
+# =====================================================================================
+- stage: Build
+  displayName: Build & Test
+  jobs:
+  - job: BuildTest
+    displayName: Build, test, publish
+    pool:
+      ${{ if parameters.useSelfHostedForCI }}:
+        name: ${{ parameters.selfHostedPool }}
+      ${{ else }}:
+        vmImage: ubuntu-latest
+    steps:
+    - checkout: self
+      fetchDepth: 1
+
+    - bash: |
+        set -euo pipefail
+        SHORT_SHA="${BUILD_SOURCEVERSION:0:7}"
+        if [[ "$(isMain)" == "True" ]]; then
+          VERSION="$(major).$(minor).$(patch)"
+        else
+          # Pre-release for branches / PRs, e.g. 1.0.14-ci.a1b2c3d
+          VERSION="$(major).$(minor).$(patch)-ci.${SHORT_SHA}"
+        fi
+        echo "Version: ${VERSION}"
+        echo "##vso[build.updatebuildnumber]${VERSION}"
+      displayName: Compute version
+
+    - task: UseDotNet@2
+      displayName: Install .NET SDK $(dotnetSdkVersion)
+      inputs:
+        packageType: sdk
+        version: $(dotnetSdkVersion)
+
+    - script: dotnet restore SampleApp.slnx
+      displayName: dotnet restore
+
+    - script: >
+        dotnet build SampleApp.slnx --no-restore -c $(buildConfiguration)
+        /p:InformationalVersion=$(Build.BuildNumber)
+        /p:TreatWarningsAsErrors=true
+      displayName: dotnet build
+
+    # Unit tests + in-memory integration tests (WebApplicationFactory, no network needed).
+    - script: >
+        dotnet test SampleApp.slnx --no-build -c $(buildConfiguration)
+        --logger trx --results-directory $(Agent.TempDirectory)/TestResults
+        --collect "XPlat Code Coverage"
+      displayName: dotnet test
+
+    - task: PublishTestResults@2
+      displayName: Publish test results
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: VSTest
+        testResultsFiles: $(Agent.TempDirectory)/TestResults/**/*.trx
+        testRunTitle: SampleApp tests $(Build.BuildNumber)
+
+    - task: PublishCodeCoverageResults@2
+      displayName: Publish code coverage
+      condition: succeededOrFailed()
+      inputs:
+        summaryFileLocation: $(Agent.TempDirectory)/TestResults/**/coverage.cobertura.xml
+
+    # The artifact the container is built from (framework-dependent => architecture-neutral).
+    - script: >
+        dotnet publish src/SampleApp.Api/SampleApp.Api.csproj --no-build -c $(buildConfiguration)
+        -o $(Build.ArtifactStagingDirectory)/app
+        /p:UseAppHost=false
+      displayName: dotnet publish
+
+    # Schema-validate manifests before anything ships.
+    - bash: >
+        docker run --rm -v "$(Build.SourcesDirectory)/k8s:/k8s:ro"
+        ghcr.io/yannh/kubeconform:v0.6.7
+        -strict -summary /k8s
+      displayName: Validate Kubernetes manifests (kubeconform)
+
+    - publish: $(Build.ArtifactStagingDirectory)/app
+      artifact: app
+      displayName: Publish artifact - app
+
+    - publish: $(Build.SourcesDirectory)/k8s
+      artifact: manifests
+      displayName: Publish artifact - manifests
+
+# =====================================================================================
+- stage: Docker
+  displayName: Build & push image
+  dependsOn: Build
+  condition: and(succeeded(), eq(variables.isPR, false))
+  jobs:
+  - job: Image
+    displayName: Build, push, scan
+    pool:
+      ${{ if parameters.useSelfHostedForCI }}:
+        name: ${{ parameters.selfHostedPool }}
+      ${{ else }}:
+        vmImage: ubuntu-latest
+    steps:
+    - checkout: self
+      fetchDepth: 1
+
+    - download: current
+      artifact: app
+      displayName: Download artifact - app
+
+    - bash: |
+        rm -rf "$(Build.SourcesDirectory)/publish"
+        cp -R "$(Pipeline.Workspace)/app" "$(Build.SourcesDirectory)/publish"
+      displayName: Stage publish output as Docker build context
+
+    - task: Docker@2
+      displayName: Login to Docker Hub
+      inputs:
+        command: login
+        containerRegistry: $(dockerRegistryServiceConnection)
+
+    # Multi-arch build. The `prebuilt` target only COPYs the architecture-neutral .NET
+    # output onto the multi-arch base image, so no QEMU emulation is needed.
+    - bash: |
+        set -euo pipefail
+        VERSION="$(Build.BuildNumber)"
+        SHORT_SHA="${BUILD_SOURCEVERSION:0:7}"
+        TAGS=(-t "$(imageRepository):${VERSION}" -t "$(imageRepository):sha-${SHORT_SHA}")
+        if [[ "$(isMain)" == "True" ]]; then TAGS+=(-t "$(imageRepository):latest"); fi
+
+        docker buildx create --name ci --driver docker-container --use >/dev/null 2>&1 || docker buildx use ci
+        docker buildx build \
+          --platform "${{ parameters.imagePlatforms }}" \
+          --target prebuilt \
+          --build-arg VERSION="${VERSION}" \
+          --build-arg COMMIT="${SHORT_SHA}" \
+          --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          --label "org.opencontainers.image.source=$(Build.Repository.Uri)" \
+          --label "com.azure.devops.build-id=$(Build.BuildId)" \
+          --provenance=false \
+          --metadata-file "$(Agent.TempDirectory)/build-metadata.json" \
+          "${TAGS[@]}" \
+          --push \
+          .
+
+        DIGEST="$(grep -o '"containerimage.digest": *"[^"]*"' "$(Agent.TempDirectory)/build-metadata.json" | sed 's/.*"\(sha256:[^"]*\)"/\1/')"
+        echo "Pushed $(imageRepository):${VERSION}@${DIGEST}"
+        echo "##vso[task.setvariable variable=imageDigest;isOutput=true]${DIGEST}"
+      name: build
+      displayName: docker buildx build & push (${{ parameters.imagePlatforms }})
+
+    # Fail on fixable CRITICAL vulnerabilities; report HIGH as informational.
+    - bash: |
+        set -euo pipefail
+        IMG="$(imageRepository):$(Build.BuildNumber)"
+        docker run --rm aquasec/trivy:0.58.1 image --no-progress --ignore-unfixed --severity HIGH --exit-code 0 "${IMG}"
+        docker run --rm aquasec/trivy:0.58.1 image --no-progress --ignore-unfixed --severity CRITICAL --exit-code 1 "${IMG}"
+      displayName: Scan image (Trivy)
+
+    - task: Docker@2
+      displayName: Logout
+      condition: always()
+      inputs:
+        command: logout
+        containerRegistry: $(dockerRegistryServiceConnection)
+
+# =====================================================================================
+#  Release: a YAML `deployment` job targeting an Environment. This is the modern
+#  replacement for classic Release pipelines: deployment history per environment,
+#  approvals/checks, and the same YAML reviewed in PRs.
+# =====================================================================================
+- stage: Deploy
+  displayName: Deploy to Minikube
+  dependsOn: Docker
+  condition: and(succeeded(), eq(variables.isMain, true))
+  variables:
+    imageDigest: $[ stageDependencies.Docker.Image.outputs['build.imageDigest'] ]
+  jobs:
+  - deployment: Minikube
+    displayName: Deploy sampleapp
+    environment: minikube
+    pool:
+      name: ${{ parameters.selfHostedPool }}   # must run where it can reach the cluster
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self      # for scripts/deploy.sh
+            fetchDepth: 1
+          - download: current
+            artifact: manifests
+
+          # Writes a temp kubeconfig from the service connection and exports KUBECONFIG
+          # for the following steps; the agent's own ~/.kube/config is never used.
+          - task: Kubernetes@1
+            displayName: kubectl login (service connection)
+            inputs:
+              connectionType: Kubernetes Service Connection
+              kubernetesServiceEndpoint: $(kubernetesServiceConnection)
+              command: login
+
+          # Deploy by tag AND digest: human-readable, yet immutable.
+          - bash: >
+              scripts/deploy.sh
+              "$(imageRepository):$(Build.BuildNumber)@$(imageDigest)"
+              "$(Build.BuildNumber)"
+              "$(Pipeline.Workspace)/manifests"
+            displayName: Apply manifests, rollout, verify
+            env:
+              EXPECTED_CONTEXT: minikube
+              ROLLOUT_TIMEOUT: 180s
+              CHANGE_CAUSE: "Azure Pipelines run $(Build.BuildNumber) ($(Build.SourceVersion))"
+
+          - task: Kubernetes@1
+            displayName: kubectl logout
+            condition: always()
+            inputs:
+              connectionType: Kubernetes Service Connection
+              kubernetesServiceEndpoint: $(kubernetesServiceConnection)
+              command: logout
