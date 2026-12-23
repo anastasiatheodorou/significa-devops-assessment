@@ -1,0 +1,16 @@
+**/bin/
+**/obj/
+**/TestResults/
+**/.vs/
+**/.vscode/
+**/*.user
+.git/
+.gitignore
+tests/
+k8s/
+monitoring/
+docs/
+*.md
+azure-pipelines.yml
+pipelines/
+# NB: publish/ is intentionally NOT ignored: the CI `prebuilt` target copies it.
