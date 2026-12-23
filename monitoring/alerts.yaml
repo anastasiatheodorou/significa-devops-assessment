@@ -1,0 +1,75 @@
+# SLO-oriented alerts on the Golden Signals (latency, traffic, errors, saturation).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sampleapp
+  namespace: sampleapp
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: sampleapp.slo
+      rules:
+        # --- Recording rules (cheap to query from dashboards / alerts) ---
+        - record: sampleapp:http_requests:rate5m
+          expr: sum(rate(http_requests_received_total{namespace="sampleapp"}[5m]))
+        - record: sampleapp:http_errors:ratio_rate5m
+          expr: |
+            sum(rate(http_requests_received_total{namespace="sampleapp",code=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_requests_received_total{namespace="sampleapp"}[5m])), 1e-9)
+        - record: sampleapp:http_latency_seconds:p95_5m
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate(http_request_duration_seconds_bucket{namespace="sampleapp"}[5m])))
+
+        # --- Errors ---
+        - alert: SampleAppHighErrorRate
+          expr: sampleapp:http_errors:ratio_rate5m > 0.01
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: "sampleapp 5xx error rate above 1% for 5m"
+            description: "Current error ratio: {{ $value | humanizePercentage }}"
+
+        # --- Latency ---
+        - alert: SampleAppHighLatencyP95
+          expr: sampleapp:http_latency_seconds:p95_5m > 0.5
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: "sampleapp p95 latency above 500ms for 10m"
+
+        # --- Availability ---
+        - alert: SampleAppNoReadyPods
+          expr: kube_deployment_status_replicas_available{namespace="sampleapp",deployment="sampleapp"} < 1
+          for: 2m
+          labels: {severity: critical}
+          annotations:
+            summary: "sampleapp has no available replicas"
+
+        - alert: SampleAppPodRestarting
+          expr: increase(kube_pod_container_status_restarts_total{namespace="sampleapp"}[15m]) > 2
+          labels: {severity: warning}
+          annotations:
+            summary: "sampleapp container restarted >2 times in 15m (liveness failures / OOM?)"
+
+        # --- Saturation ---
+        - alert: SampleAppHpaAtMax
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas{namespace="sampleapp"}
+            >= kube_horizontalpodautoscaler_spec_max_replicas{namespace="sampleapp"}
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "sampleapp HPA pinned at maxReplicas for 15m: capacity exhausted"
+
+        - alert: SampleAppMemoryNearLimit
+          expr: |
+            max(container_memory_working_set_bytes{namespace="sampleapp",container="sampleapp"})
+            / max(kube_pod_container_resource_limits{namespace="sampleapp",container="sampleapp",resource="memory"})
+            > 0.9
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: "sampleapp memory above 90% of limit: OOMKill risk"
