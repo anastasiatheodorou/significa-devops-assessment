@@ -4,7 +4,8 @@
 #
 #   Usage: monitoring/install.sh            (targets kube context "minikube" only)
 #   Then:  kubectl --context minikube -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
-#          open http://localhost:3000   (admin / prom-operator)
+#          open http://localhost:3000   (user admin; password:
+#          kubectl --context minikube -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath='{.data.admin-password}' | base64 -d)
 set -euo pipefail
 CTX="${KUBE_CONTEXT:-minikube}"
 DIR="$(cd "$(dirname "$0")" && pwd)"

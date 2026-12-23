@@ -16,10 +16,14 @@
 | Signal | KPI | PromQL (abridged) | Alert |
 |---|---|---|---|
 | **Latency** | p50 / p95 / p99 request duration | `histogram_quantile(0.95, sum by (le)(rate(http_request_duration_seconds_bucket[5m])))` | p95 > 500ms for 10m |
-| **Traffic** | requests/s per route | `sum by (endpoint)(rate(http_requests_received_total[5m]))` | (dashboard; anomalies) |
+| **Traffic** | requests/s per route | `sum by (exported_endpoint)(rate(http_requests_received_total[5m]))` ¹ | (dashboard; anomalies) |
 | **Errors** | 5xx ratio | `sum(rate(...{code=~"5.."}[5m])) / sum(rate(...[5m]))` | > 1% for 5m (critical) |
 | **Saturation** | CPU vs request, memory vs limit, HPA at max, in-flight requests | `container_cpu_usage_seconds_total`, `container_memory_working_set_bytes`, `kube_horizontalpodautoscaler_*` | memory > 90% of limit; HPA pinned at max 15m |
 | Availability | available replicas, restarts | `kube_deployment_status_replicas_available`, `kube_pod_container_status_restarts_total` | 0 available for 2m; > 2 restarts/15m |
+
+¹ prometheus-net labels the route `endpoint`, which clashes with the `endpoint` target label the
+Prometheus Operator adds, so Prometheus renames it to `exported_endpoint` (found while checking
+the dashboard against live data).
 
 From these, an **SLO** follows naturally, e.g. *99.9% of requests succeed in < 500ms over 30
 days*. In production I'd alert on **error-budget burn rate** (multi-window, e.g. 14.4× over

@@ -44,8 +44,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (endpoint) (rate(http_requests_received_total{namespace=\"sampleapp\"}[5m]))",
-          "legendFormat": "{{endpoint}}"
+          "expr": "sum by (exported_endpoint) (rate(http_requests_received_total{namespace=\"sampleapp\"}[5m]))",
+          "legendFormat": "{{exported_endpoint}}"
         }
       ]
     },

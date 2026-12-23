@@ -44,6 +44,14 @@
    and a temperature-band expectation was wrong. Both were fixed before the first commit of
    the API, which shows why the tests gate the image build.
 
+10. **Metric label collision.** prometheus-net's route label `endpoint` clashes with the
+    Prometheus Operator's `endpoint` target label, so the per-route panel showed a single
+    `http` series. → Query `exported_endpoint`. Found only by checking the dashboard against
+    live data.
+11. **Prometheus didn't pick up the new ServiceMonitor** for several minutes after install
+    (the config secret had the job, but the reloader never fired). → Restarting the Prometheus
+    pod fixed it. Worth knowing before a live demo.
+
 ## What I'd add for production
 
 - GitOps (Argo CD / Flux) for cluster state, with the pipeline only building and bumping the image tag.
