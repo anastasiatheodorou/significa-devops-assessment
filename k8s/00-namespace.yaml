@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sampleapp
+  labels:
+    app.kubernetes.io/part-of: sampleapp
+    # Enforce the "restricted" Pod Security Standard: the Deployment is compliant.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

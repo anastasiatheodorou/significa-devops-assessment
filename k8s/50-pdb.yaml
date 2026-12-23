@@ -1,0 +1,13 @@
+# Protects availability during *voluntary* disruptions (node drain, cluster upgrade).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sampleapp
+  namespace: sampleapp
+  labels:
+    app.kubernetes.io/name: sampleapp
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sampleapp

@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sampleapp-config
+  namespace: sampleapp
+  labels:
+    app.kubernetes.io/name: sampleapp
+data:
+  ASPNETCORE_ENVIRONMENT: "Production"
+  # Simulated warm-up so the startup probe has something to guard (see docs/probes.md).
+  Startup__WarmupSeconds: "5"
+  Logging__LogLevel__Default: "Information"

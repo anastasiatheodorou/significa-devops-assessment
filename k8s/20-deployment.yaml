@@ -1,0 +1,128 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sampleapp
+  namespace: sampleapp
+  labels:
+    app.kubernetes.io/name: sampleapp
+    app.kubernetes.io/part-of: sampleapp
+spec:
+  # No `replicas:` field: the HPA owns the replica count. Setting it here would make
+  # every `kubectl apply` reset the count and fight the autoscaler.
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sampleapp
+  # --- Zero-downtime rolling update -------------------------------------------------
+  # maxUnavailable: 0  -> never drop below the current serving capacity
+  # maxSurge: 1        -> bring up one new pod at a time, wait for it to be Ready
+  # minReadySeconds: 5 -> a new pod must stay Ready for 5s before the next old one goes
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  minReadySeconds: 5
+  progressDeadlineSeconds: 180
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sampleapp
+        app.kubernetes.io/part-of: sampleapp
+      annotations:
+        # Scrape hints for a plain Prometheus (the ServiceMonitor in monitoring/ is used with kube-prometheus-stack).
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      # Longer than the preStop sleep + app ShutdownTimeout (5s + 20s).
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # Spread replicas across nodes and zones: survives a node / AZ failure.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: sampleapp
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: sampleapp
+      containers:
+        - name: sampleapp
+          # Placeholder: the pipeline replaces this with the immutable, versioned tag it
+          # just pushed (docker.io/<user>/sampleapp:<semver>), see azure-pipelines.yml.
+          image: sampleapp:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: sampleapp-config
+          resources:
+            # Requests drive scheduling and are the denominator for HPA utilisation %.
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            # Memory limit protects the node; no CPU limit avoids CFS throttling latency
+            # spikes (CPU is compressible, requests already guarantee a fair share).
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          # --- Probes (see docs/probes.md) ----------------------------------------
+          # startupProbe: holds off liveness/readiness until warm-up finishes.
+          #   Allows up to 2s * 30 = 60s for a slow start without making liveness lax.
+          startupProbe:
+            httpGet:
+              path: /health/startup
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+            timeoutSeconds: 2
+          # readinessProbe: gates traffic. A new pod gets no requests until Ready,
+          #   and a terminating pod fails it immediately (app flips it on SIGTERM).
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 5
+            failureThreshold: 2
+            successThreshold: 1
+            timeoutSeconds: 2
+          # livenessProbe: restarts a deadlocked process. Only checks the process
+          #   itself (never dependencies) so a DB outage can't cause a restart storm.
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 2
+          lifecycle:
+            # Keep serving for 5s after SIGTERM is scheduled so kube-proxy / ingress
+            # have time to remove this pod from endpoints (avoids 502s on rollout).
+            # Native sleep action: works on the chiseled image, which has no shell.
+            preStop:
+              sleep:
+                seconds: 5
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
