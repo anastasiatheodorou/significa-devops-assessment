@@ -35,8 +35,9 @@ git push origin main
 | Microsoft-hosted `ubuntu-latest` | Build & Test, Docker | **New orgs have 0 hosted parallel jobs** until the free grant is approved (<https://aka.ms/azpipelines-parallelism-request>, takes ~2-3 business days). |
 | Self-hosted (the Mac running Minikube) | Deploy (always), or everything | 1 free self-hosted parallel job. Required for Deploy: Azure's cloud can't reach `127.0.0.1`. |
 
-If the grant hasn't arrived, run the pipeline with the parameter **"Run Build/Docker stages on
-the self-hosted agent" = true**: no YAML changes needed.
+The parameter **"Run Build/Docker stages on the self-hosted agent"** defaults to `true`
+(CI-triggered runs always use the defaults). Once the hosted grant arrives, set its default
+to `false` to run Build/Docker on `ubuntu-latest` and keep only Deploy on the Mac.
 
 ### Install the self-hosted agent (macOS, Apple Silicon)
 

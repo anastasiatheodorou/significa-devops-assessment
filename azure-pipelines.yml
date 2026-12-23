@@ -38,11 +38,12 @@ pr:
 
 parameters:
   # New Azure DevOps orgs have no Microsoft-hosted parallelism until a free grant is
-  # approved. Flip this to run everything on the self-hosted agent instead.
+  # approved, so every stage defaults to the self-hosted agent. CI-triggered runs always
+  # use these defaults. Set to false once the hosted grant arrives.
   - name: useSelfHostedForCI
     displayName: Run Build/Docker stages on the self-hosted agent
     type: boolean
-    default: false
+    default: true
   - name: selfHostedPool
     displayName: Self-hosted agent pool
     type: string
