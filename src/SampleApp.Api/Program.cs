@@ -39,7 +39,7 @@ app.Lifetime.ApplicationStopping.Register(() =>
 // Prometheus: request count / duration / in-flight, labelled by route and status code.
 app.UseHttpMetrics();
 
-app.MapGet("/", () => Results.Ok(new { message = "Hello from SampleApp", docs = "/api/info" }));
+app.MapGet("/", () => Results.Ok(new { message = "Hello from SampleApp, deployed by Azure Pipelines", docs = "/api/info" }));
 
 app.MapGet("/api/info", (IHostEnvironment env) => Results.Ok(new AppInfo(
     Version: AppInfo.CurrentVersion,
