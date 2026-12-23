@@ -191,6 +191,18 @@ stages:
     - checkout: self
       fetchDepth: 1
 
+    # Fail fast with a clear message if the pipeline variable is missing (an undefined
+    # $(var) macro is left as literal text, which bash would try to run as a command).
+    - bash: |
+        if [[ -z "${DOCKERHUB_NAMESPACE}" || "${DOCKERHUB_NAMESPACE}" == *'$('* ]]; then
+          echo "##vso[task.logissue type=error]Pipeline variable 'dockerHubNamespace' is not set (Pipelines -> Edit -> Variables)."
+          exit 1
+        fi
+        echo "Image repository: docker.io/${DOCKERHUB_NAMESPACE}/$(imageName)"
+      displayName: Check pipeline variables
+      env:
+        DOCKERHUB_NAMESPACE: $(dockerHubNamespace)
+
     - download: current
       artifact: app
       displayName: Download artifact - app
