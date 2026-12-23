@@ -62,6 +62,12 @@
     summary and publishes the HTML as a `coverage-report` artifact; Linux agents still use the
     built-in task. Result: 95.4% line / 80% branch coverage.
 
+14. **`docker: unknown command: docker buildx` in the pipeline**, although it works in a
+    terminal. The `Docker@2` login task points `DOCKER_CONFIG` at a temporary folder, and Docker
+    Desktop on macOS discovers the buildx plugin through `~/.docker`. → The step links
+    `docker-buildx` into the temporary config's `cli-plugins/` and uses a throwaway, per-run
+    builder (`ci-<BuildId>`) that is removed on exit.
+
 ## What I'd add for production
 
 - GitOps (Argo CD / Flux) for cluster state, with the pipeline only building and bumping the image tag.

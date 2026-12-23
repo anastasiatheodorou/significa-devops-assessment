@@ -215,7 +215,25 @@ stages:
         TAGS=(-t "$(imageRepository):${VERSION}" -t "$(imageRepository):sha-${SHORT_SHA}")
         if [[ "$(isMain)" == "True" ]]; then TAGS+=(-t "$(imageRepository):latest"); fi
 
-        docker buildx create --name ci --driver docker-container --use >/dev/null 2>&1 || docker buildx use ci
+        # Docker@2 login points DOCKER_CONFIG at a temp dir. On Docker Desktop (macOS) the
+        # buildx CLI plugin is discovered via ~/.docker, so link it into the temp config.
+        if ! docker buildx version >/dev/null 2>&1; then
+          for d in "$HOME/.docker/cli-plugins" /Applications/Docker.app/Contents/Resources/cli-plugins \
+                   /usr/local/lib/docker/cli-plugins /usr/libexec/docker/cli-plugins; do
+            if [[ -x "$d/docker-buildx" ]]; then
+              mkdir -p "${DOCKER_CONFIG:?}/cli-plugins"
+              ln -sf "$d/docker-buildx" "$DOCKER_CONFIG/cli-plugins/docker-buildx"
+              break
+            fi
+          done
+        fi
+        docker buildx version
+
+        # One throwaway multi-platform builder per run, removed afterwards.
+        BUILDER="ci-$(Build.BuildId)"
+        docker buildx create --name "$BUILDER" --driver docker-container --use >/dev/null
+        trap 'docker buildx rm --force "$BUILDER" >/dev/null 2>&1 || true' EXIT
+
         docker buildx build \
           --platform "${{ parameters.imagePlatforms }}" \
           --target prebuilt \
