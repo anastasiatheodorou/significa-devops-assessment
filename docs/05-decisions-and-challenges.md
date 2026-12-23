@@ -10,17 +10,18 @@
 | **SemVer from an Azure Pipelines `counter`** (`1.0.N`, `1.0.N-ci.<sha>` on branches) | Immutable, human-readable tags. `sha-<commit>` traces an image back to its source, and `latest` is only a convenience pointer that is never deployed. |
 | **Deploy by `tag@digest`** | Even if someone re-pushes a tag, the cluster runs the exact bytes the pipeline built and scanned. |
 | **Chiseled, non-root runtime image** | No shell or package manager (smaller attack surface, fewer CVEs), runs as the non-root `app` user (UID 1654), read-only root FS. Compatible with the `restricted` Pod Security Standard. |
-| **`deploy.sh` in the repo instead of only the `KubernetesManifest` task** | The same deploy logic runs locally and in CI, and it's easy to read and test. Adds a server-side dry-run, diff, auto-rollback and a version-asserting smoke test. Credentials still come from the Azure DevOps service connection via `Kubernetes@1 login`. |
+| **`deploy.sh` in the repo instead of only the `KubernetesManifest` task** | The same deploy logic runs locally and in CI, and it's easy to read and test. Adds a server-side dry-run, diff, auto-rollback and a version-asserting smoke test. Credentials come from an Azure DevOps Secure File, never the agent's own kubeconfig. |
 | **No CPU limit, memory limit only** | CPU limits cause CFS throttling and latency spikes even when the node is idle; requests already guarantee a fair share. Memory isn't compressible, so a limit protects the node. |
 | **HPA owns `replicas`** (field omitted in the Deployment) | Otherwise every `kubectl apply` would reset the replica count and fight the autoscaler. |
 | **Self-hosted agent only where needed** | Microsoft-hosted agents for CI, the self-hosted agent only for Deploy (it's the only thing that can reach the local cluster). A parameter switches everything to self-hosted if there are no hosted minutes. |
 
 ## Challenges & how I solved them
 
-1. **Azure's cloud can't reach a local cluster.** Minikube's API server is on
-   `127.0.0.1`, so Microsoft-hosted agents and the service-connection "Verify" button can't
-   reach it. → A self-hosted agent on the same machine runs the Deploy stage, and the
-   service connection is saved without verification.
+1. **Azure DevOps refuses a local cluster as a service connection.** Minikube's API is on
+   `127.0.0.1`: Microsoft-hosted agents can't reach it, and Azure DevOps *rejects* any service
+   endpoint that resolves to loopback (not just verification: it won't save). → A self-hosted
+   agent on the same machine runs the Deploy stage, and the kubeconfig is a **Secure File**
+   downloaded only for that job. On AKS a regular Kubernetes service connection is the right choice.
 2. **No hosted parallelism on new organisations.** Free Microsoft-hosted minutes require a
    grant request that takes a few days. → The `useSelfHostedForCI` parameter runs every
    stage on the self-hosted agent without editing YAML.
@@ -29,26 +30,28 @@
    emulation.
 4. **Kubeconfig with embedded vs file-referenced certs.** Minikube's kubeconfig points at
    cert files on disk. → `kubectl config view --minify --flatten --context minikube` for the
-   service connection.
-5. **A developer machine with other (production) clusters in its kubeconfig.**
+   secure file.
+5. **macOS killed the agent (`Killed: 9`).** The downloaded agent binaries carried the
+   Gatekeeper quarantine flag. → `xattr -dr com.apple.quarantine ~/azagent`.
+6. **A developer machine with other (production) clusters in its kubeconfig.**
    → `minikube start --keep-context`, every command pins `--context minikube`, and
    `deploy.sh` refuses to run if the target context isn't the expected one.
-6. **No shell in the chiseled image**, so the usual `preStop: exec: sleep 5` won't work.
+7. **No shell in the chiseled image**, so the usual `preStop: exec: sleep 5` won't work.
    → The native `lifecycle.preStop.sleep` action (Kubernetes ≥ 1.30).
-7. **`restricted` Pod Security Standard.** The in-cluster load-test pod (curl image) didn't meet
+8. **`restricted` Pod Security Standard.** The in-cluster load-test pod (curl image) didn't meet
    it. → Load generators run in a separate `loadtest` namespace. The app namespace keeps the
    strict policy.
-8. **HPA showing `<unknown>` right after the cluster starts.** metrics-server needs ~1-2 min
+9. **HPA showing `<unknown>` right after the cluster starts.** metrics-server needs ~1-2 min
    to collect its first samples. → Expected; the HPA scaled 2 → 3 once metrics arrived.
-9. **Tests caught real bugs.** The template's `C→F` conversion truncated (100°C → 211°F)
+10. **Tests caught real bugs.** The template's `C→F` conversion truncated (100°C → 211°F)
    and a temperature-band expectation was wrong. Both were fixed before the first commit of
    the API, which shows why the tests gate the image build.
 
-10. **Metric label collision.** prometheus-net's route label `endpoint` clashes with the
+11. **Metric label collision.** prometheus-net's route label `endpoint` clashes with the
     Prometheus Operator's `endpoint` target label, so the per-route panel showed a single
     `http` series. → Query `exported_endpoint`. Found only by checking the dashboard against
     live data.
-11. **Prometheus didn't pick up the new ServiceMonitor** for several minutes after install
+12. **Prometheus didn't pick up the new ServiceMonitor** for several minutes after install
     (the config secret had the job, but the reloader never fired). → Restarting the Prometheus
     pod fixed it. Worth knowing before a live demo.
 

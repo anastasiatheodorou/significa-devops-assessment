@@ -61,26 +61,32 @@ tar zxvf ~/Downloads/vsts-agent-osx-arm64-*.tar.gz
 3. Azure DevOps → *Project settings → Service connections → New → Docker Registry → Docker Hub*
    - Docker ID + the token, name **`dockerhub`**.
 
-## 1.5 Kubernetes service connection (Minikube)
+## 1.5 Cluster credentials: Secure File (not a service connection)
 
-Export a self-contained kubeconfig containing **only** the minikube context, with certs embedded
-(the default minikube kubeconfig references cert *files*, which a service connection can't read):
+Azure DevOps **rejects Kubernetes service connections whose URL resolves to a loopback
+address** ("The URL resolves to a loopback or localhost address. This address is not allowed
+for use in a Service Endpoint"), and Minikube's API server is on `https://127.0.0.1:<port>`.
+So the kubeconfig is stored as a **Secure File** instead: encrypted at rest, authorised per
+pipeline, downloaded to the agent only for the Deploy job and deleted when the job ends.
 
-```bash
-kubectl config view --context minikube --minify --flatten --raw > /tmp/minikube.kubeconfig
-```
+1. Export a self-contained kubeconfig containing **only** the minikube context, with certs
+   embedded (the default one references cert *files*):
+   ```bash
+   kubectl config view --context minikube --minify --flatten --raw > ~/minikube.kubeconfig
+   chmod 600 ~/minikube.kubeconfig
+   ```
+2. *Pipelines → Library → Secure files → + Secure file* → upload `minikube.kubeconfig`
+   (the name must match `azure-pipelines.yml`).
+3. Open it → *Pipeline permissions* → authorise the pipeline (or approve the prompt on the first run).
+4. `rm ~/minikube.kubeconfig`: it contains admin credentials.
 
-*Service connections → New → Kubernetes → KubeConfig*:
-- paste the file, cluster context **`minikube`**, check **Accept untrusted certificates**
-- name **`minikube`**
-- **Save without verification**: verification runs from Azure's cloud, which can't reach
-  `https://127.0.0.1:<port>`. The self-hosted agent on the same machine can.
+> ⚠️ Minikube's API port changes when Minikube restarts. After a restart, re-export and
+> replace the secure file.
 
-Delete `/tmp/minikube.kubeconfig` afterwards: it contains admin credentials.
-
-> Why a service connection and not the agent's `~/.kube/config`? The pipeline gets exactly
-> one cluster credential, managed and auditable in Azure DevOps, and `deploy.sh` additionally
-> refuses any context other than `minikube`. A developer machine's other clusters can never be hit.
+> Why not the agent's `~/.kube/config`? The pipeline gets exactly one cluster credential,
+> managed and auditable in Azure DevOps, and `deploy.sh` additionally pins
+> `--context minikube`, so a developer machine's other clusters can never be hit.
+> With a cloud cluster (AKS) a normal Kubernetes service connection works and is preferred.
 
 ## 1.6 Environment (the "release" target)
 
@@ -94,8 +100,8 @@ Delete `/tmp/minikube.kubeconfig` afterwards: it contains admin credentials.
 1. *Pipelines → New pipeline → Azure Repos Git → sampleapp → Existing Azure Pipelines YAML*
    → `/azure-pipelines.yml`.
 2. *Variables → New variable*: `dockerHubNamespace` = your Docker Hub username.
-3. Run. On first run, authorise the pipeline to use the `dockerhub` / `minikube` service
-   connections, the `Default` pool and the `minikube` environment when prompted.
+3. Run. On first run, authorise the pipeline to use the `dockerhub` service connection,
+   the `minikube.kubeconfig` secure file, the `Default` pool and the `minikube` environment when prompted.
 4. 📸 The run summary showing the 3 stages, the **Tests** tab and the **Code Coverage** tab.
 
 ## 1.8 Triggers & branch policy
@@ -131,6 +137,6 @@ stages:
   # download `app` → buildx --platform linux/amd64,linux/arm64 --target prebuilt
   # → tags: 1.0.N, sha-xxxxxxx, latest(main) → push → Trivy (fail on CRITICAL)
 - stage: Deploy         # main only, self-hosted pool, environment: minikube
-  # Kubernetes@1 login (service connection) → scripts/deploy.sh image:tag@digest
+  # DownloadSecureFile (kubeconfig) → scripts/deploy.sh image:tag@digest
   #   → server dry-run → apply → rollout status → (undo on failure) → smoke test version
 ```

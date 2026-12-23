@@ -12,7 +12,7 @@
 #
 #  One-time setup (see docs/01-azure-devops-setup.md)
 #    - Service connection `dockerhub`  (Docker Registry -> Docker Hub)
-#    - Service connection `minikube`   (Kubernetes -> KubeConfig)
+#    - Secure file `minikube.kubeconfig` (Pipelines -> Library -> Secure files)
 #    - Pipeline variable  `dockerHubNamespace` = your Docker Hub username/org
 #    - Agent pool `Default` with a self-hosted agent on the machine running Minikube
 #    - Environment `minikube` (add an approval check on it for gated releases)
@@ -63,7 +63,6 @@ variables:
   imageName: sampleapp
   imageRepository: docker.io/$(dockerHubNamespace)/$(imageName)
   dockerRegistryServiceConnection: dockerhub
-  kubernetesServiceConnection: minikube
   isMain: $[eq(variables['Build.SourceBranch'], 'refs/heads/main')]
   isPR: $[eq(variables['Build.Reason'], 'PullRequest')]
 
@@ -257,14 +256,16 @@ stages:
           - download: current
             artifact: manifests
 
-          # Writes a temp kubeconfig from the service connection and exports KUBECONFIG
-          # for the following steps; the agent's own ~/.kube/config is never used.
-          - task: Kubernetes@1
-            displayName: kubectl login (service connection)
+          # Cluster credentials come from an Azure DevOps Secure File (Pipelines -> Library),
+          # not a Kubernetes service connection: Azure DevOps rejects service endpoints that
+          # resolve to loopback (Minikube's API is on 127.0.0.1). The secure file is
+          # encrypted at rest, must be authorised per pipeline, and is deleted from the
+          # agent when the job ends. The agent's own ~/.kube/config is never used.
+          - task: DownloadSecureFile@1
+            name: kubeconfig
+            displayName: Download kubeconfig (secure file)
             inputs:
-              connectionType: Kubernetes Service Connection
-              kubernetesServiceEndpoint: $(kubernetesServiceConnection)
-              command: login
+              secureFile: minikube.kubeconfig   # name of the secure file in Pipelines -> Library
 
           # Deploy by tag AND digest: human-readable, yet immutable.
           - bash: >
@@ -274,14 +275,7 @@ stages:
               "$(Pipeline.Workspace)/manifests"
             displayName: Apply manifests, rollout, verify
             env:
+              KUBECONFIG: $(kubeconfig.secureFilePath)
               EXPECTED_CONTEXT: minikube
               ROLLOUT_TIMEOUT: 180s
               CHANGE_CAUSE: "Azure Pipelines run $(Build.BuildNumber) ($(Build.SourceVersion))"
-
-          - task: Kubernetes@1
-            displayName: kubectl logout
-            condition: always()
-            inputs:
-              connectionType: Kubernetes Service Connection
-              kubernetesServiceEndpoint: $(kubernetesServiceConnection)
-              command: logout
